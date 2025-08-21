@@ -1,0 +1,8 @@
+#!/bin/bash
+echo $(pwd)
+aws s3 cp s3://test-bucket/pipeline.zip .
+unzip pipeline.zip
+ls
+snakemake -j 1 results/1/trees_unrooted/h3nx_ha.nwk
+zip -r results.zip results
+aws s3 cp results.zip s3://test-bucket/
