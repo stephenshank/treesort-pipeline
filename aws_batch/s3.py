@@ -260,3 +260,95 @@ def get_run_size(
         return response["ContentLength"]
     except Exception:
         return None
+
+
+def create_rule_input_zip(files, output_path):
+    """Create a ZIP file containing only the files needed for a specific rule.
+
+    Args:
+        files: List of file paths to include
+        output_path: Path to write the ZIP file
+
+    Returns:
+        Path to the created ZIP file
+    """
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with ZipFile(output_path, 'w') as zipf:
+        for file_path in files:
+            file_path = Path(file_path)
+            if file_path.exists() and file_path.is_file():
+                # Preserve relative paths in the archive
+                zipf.write(file_path, file_path)
+
+    return str(output_path)
+
+
+def upload_to_s3(local_path, bucket, s3_key, region="us-east-1"):
+    """Upload a file to S3.
+
+    Args:
+        local_path: Local file path
+        bucket: S3 bucket name
+        s3_key: S3 key (path within bucket)
+        region: AWS region
+
+    Returns:
+        S3 URL
+    """
+    s3 = boto3.client("s3", region_name=region)
+    s3.upload_file(local_path, bucket, s3_key)
+    return f"s3://{bucket}/{s3_key}"
+
+
+def download_from_s3(s3_url, local_path, region="us-east-1"):
+    """Download a file from S3.
+
+    Args:
+        s3_url: S3 URL (s3://bucket/key)
+        local_path: Local path to save file
+        region: AWS region
+
+    Returns:
+        Local path
+    """
+    # Parse S3 URL
+    if not s3_url.startswith("s3://"):
+        raise ValueError(f"Invalid S3 URL: {s3_url}")
+
+    parts = s3_url[5:].split("/", 1)
+    bucket = parts[0]
+    s3_key = parts[1] if len(parts) > 1 else ""
+
+    # Ensure parent directory exists
+    local_path = Path(local_path)
+    local_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Download
+    s3 = boto3.client("s3", region_name=region)
+    s3.download_file(bucket, s3_key, str(local_path))
+
+    return str(local_path)
+
+
+def extract_rule_outputs(zip_path, extract_dir):
+    """Extract outputs from a rule's output ZIP file.
+
+    Args:
+        zip_path: Path to ZIP file
+        extract_dir: Directory to extract to
+
+    Returns:
+        List of extracted file paths
+    """
+    extract_dir = Path(extract_dir)
+    extract_dir.mkdir(parents=True, exist_ok=True)
+
+    extracted = []
+    with ZipFile(zip_path, 'r') as zipf:
+        for member in zipf.namelist():
+            zipf.extract(member, extract_dir)
+            extracted.append(str(extract_dir / member))
+
+    return extracted

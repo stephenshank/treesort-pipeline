@@ -15,12 +15,20 @@ RUN micromamba config append channels conda-forge && \
 RUN micromamba install -y -n base -f /tmp/env.yml && \
   micromamba clean --all --yes
 
-# 
-COPY entrypoint-aws-batch /sbin
+# Copy all entrypoint scripts
+COPY entrypoint-aws-batch /sbin/
+COPY entrypoint-orchestrator /sbin/
+COPY entrypoint-worker /sbin/
 USER root
 RUN chmod a+rx /sbin/entrypoint*
 
+# Copy the Snakemake executor module
+COPY aws_batch /opt/aws_batch
+ENV PYTHONPATH="/opt:${PYTHONPATH}"
+
 # This is the command that will run when the container starts.
-# It ensures that your pipeline command executes inside your new Conda environment.
-# For example, to run Snakemake: # The fixed part: This activates the 'base' environment and waits for a command. # ... (your FROM, COPY, and RUN lines) ... # Use the "shell form" of ENTRYPOINT to explicitly run our command # inside the activated Conda environment. The "$@" passes along any # arguments from the docker run command. # The fixed part: activate the 'base' env and prepare to run a command
+# The default entrypoint is the original monolithic mode for backwards compatibility.
+# Override with different entrypoint in job definition:
+# - Orchestrator: ["/sbin/entrypoint-orchestrator"]
+# - Worker: ["/sbin/entrypoint-worker"]
 ENTRYPOINT ["micromamba", "run", "-n", "base", "/sbin/entrypoint-aws-batch"]

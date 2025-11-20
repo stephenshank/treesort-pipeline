@@ -2,7 +2,7 @@
 add those to these lists, separated by commas"""
 SUBTYPES = ["h3nx"]
 SEGMENTS = ["pb2","pb1","na","np","pa","ns","mp"]
-REPS = range(3)
+REPS = range(1)
 
 rule all:
 	input:
@@ -39,6 +39,10 @@ rule tree:
 		tree = "results/{rep}/trees_unrooted/{subtype}_{segment}.nwk"
 	params:
 		method = "iqtree"
+	threads: 2
+	resources:
+		mem_mb=1300,
+		runtime=120
 	benchmark:
 		"results/benchmarks/tree/{rep}/{subtype}_{segment}.tsv"
 	shadow:
@@ -60,6 +64,10 @@ rule root:
 		dates = files.dates
 	output:
 		tree = "results/{rep}/trees_rooted/{subtype}_{segment}_rooted/rerooted.newick"
+	threads: 2
+	resources:
+		mem_mb=400,
+		runtime=10
 	benchmark:
 		"results/benchmarks/root/{rep}/{subtype}_{segment}.tsv"
 	shell:
@@ -71,8 +79,13 @@ rule root:
 			--outdir "results/{wildcards.rep}/trees_rooted/{wildcards.subtype}_{wildcards.segment}_rooted"
 		"""
 	   
+def get_treesort_mem(wildcards, attempt):
+	"""Get memory for treesort with escalation on retries."""
+	# Start with 8GB, add 2GB per retry attempt
+	return 8000 + (attempt - 1) * 2048
+
 rule treesort:
-	message: "running treesort to infer reassortment events"
+	message: "running treesort to infer reassortment events (attempt {attempt})"
 	input:
 		descriptor = files.treesort_descriptor,
 		trees = expand(
@@ -82,6 +95,11 @@ rule treesort:
 		)
 	output:
 		  tree = "results/{rep}/annotated.tre"
+	threads: 2
+	retries: 5
+	resources:
+		mem_mb=get_treesort_mem,
+		runtime=120
 	benchmark:
 		"results/benchmarks/treesort/{rep}.tsv"
 	shell:
@@ -89,20 +107,20 @@ rule treesort:
 		# Copy only what treesort needs
 		mkdir -p results/{wildcards.rep}/EXAMPLE_DATA/alignments
 		mkdir -p results/{wildcards.rep}/EXAMPLE_DATA/backbone
-		
+
 		# Copy FASTA files only (not logs)
 		cp EXAMPLE_DATA/alignments/*.fasta results/{wildcards.rep}/EXAMPLE_DATA/alignments/
-		
+
 		# Copy descriptor
 		cp {input.descriptor} results/{wildcards.rep}/
 
 		# Copy backbone tree
 		cp EXAMPLE_DATA/backbone/backbone.nwk results/{wildcards.rep}/EXAMPLE_DATA/backbone
-		
+
 		# Run treesort in isolated environment
 		cd results/{wildcards.rep}
 		treesort -i descriptor.csv -o annotated.tre --no-collapse
-		
+
 		# Copy result back and cleanup
 		rm -rf results/{wildcards.rep}/EXAMPLE_DATA results/{wildcards.rep}/results/trees_rooted results/{wildcards.rep}/descriptor.csv
 		rm -rf results/{wildcards.rep}/treesort-descriptor-*/descriptor.csv.concatenated.fasta
@@ -114,6 +132,10 @@ rule prep:
 		tree = rules.treesort.output.tree
 	output:
 		outdir = "results/{rep}/output.nwk"
+	threads: 1
+	resources:
+		mem_mb=100,
+		runtime=5
 	benchmark:
 		"results/benchmarks/prep/{rep}.tsv"
 	shell:
@@ -125,6 +147,10 @@ rule rea:
 		tree = rules.prep.output.outdir
 	output:
 		json = "results/{rep}/rea.json",
+	threads: 1
+	resources:
+		mem_mb=100,
+		runtime=5
 	benchmark:
 		"results/benchmarks/rea/{rep}.tsv"
 	shell:
@@ -139,6 +165,10 @@ rule summary:
 		nwk_tree = "results/summary/summary.nwk",
 		nexus_tree = "results/summary/summary.nexus",
 		node_data = "results/summary/summary.json"
+	threads: 1
+	resources:
+		mem_mb=200,
+		runtime=5
 	benchmark:
 		"results/benchmarks/summary/summary.tsv"
 	shell:
@@ -155,6 +185,10 @@ rule cladeset_map:
 		export_tree = "results/summary/cladeset/treesort.nwk",
 		node_data = "results/summary/cladeset/node.json",
 		debug_path = "results/summary/cladeset/debug.txt"
+	threads: 1
+	resources:
+		mem_mb=200,
+		runtime=5
 	benchmark:
 		"results/benchmarks/cladeset_map/cladeset_map.tsv"
 	shell:
@@ -169,6 +203,10 @@ rule log:
 		aln = files.backbone_aln
 	output:
 		log_csv = "results/summary/log.csv"
+	threads: 1
+	resources:
+		mem_mb=300,
+		runtime=10
 	benchmark:
 		"results/benchmarks/log/log.tsv"
 	shell:
@@ -183,6 +221,10 @@ rule ancestral:
 		node_data = "results/summary/cladeset/div_tree/nt_muts/nt-muts.json"
 	params:
 		inference = "joint"
+	threads: 2
+	resources:
+		mem_mb=300,
+		runtime=10
 	benchmark:
 		"results/benchmarks/ancestral/ancestral.tsv"
 	shell:
@@ -203,6 +245,10 @@ rule translate:
 		reference = files.reference
 	output:
 		node_data = "results/summary/cladeset/div_tree/aa_muts/aa-muts.json"
+	threads: 1
+	resources:
+		mem_mb=200,
+		runtime=5
 	benchmark:
 		"results/benchmarks/translate/translate.tsv"
 	shell:
@@ -223,6 +269,10 @@ rule traits_cladeset:
 		node_data = "results/summary/cladeset/traits/traits.json"
 	params:
 		columns = 'host country region subtype order'
+	threads: 2
+	resources:
+		mem_mb=200,
+		runtime=10
 	benchmark:
 		"results/benchmarks/traits_cladeset/traits_cladeset.tsv"
 	shell:
@@ -234,7 +284,7 @@ rule traits_cladeset:
 			--columns {params.columns} \
 			--confidence
 		"""
-		
+
 rule traits_treesort:
 	message: "Inferring ancestral traits for {params.columns!s}"
 	input:
@@ -244,6 +294,10 @@ rule traits_treesort:
 		node_data = "results/summary/traits/traits.json"
 	params:
 		columns = 'host country region subtype order'
+	threads: 2
+	resources:
+		mem_mb=200,
+		runtime=10
 	benchmark:
 		"results/benchmarks/traits_treesort/traits_treesort.tsv"
 	shell:
@@ -270,6 +324,10 @@ rule export:
 		lat_long = files.lat_long
 	output:
 		auspice_json = "results/summary/treesort_auspice/treesort.json"
+	threads: 1
+	resources:
+		mem_mb=200,
+		runtime=5
 	benchmark:
 		"results/benchmarks/export/export.tsv"
 	shell:

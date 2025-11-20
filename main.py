@@ -35,7 +35,13 @@ def main():
         "--job-definition",
         type=str,
         default=os.environ.get("AWS_BATCH_JOB_DEFINITION"),
-        help="AWS Batch job definition name"
+        help="AWS Batch job definition name (for monolithic mode)"
+    )
+    parser.add_argument(
+        "--orchestrator-job-definition",
+        type=str,
+        default=os.environ.get("AWS_BATCH_ORCHESTRATOR_JOB_DEFINITION"),
+        help="AWS Batch orchestrator job definition name (for distributed mode)"
     )
     parser.add_argument(
         "--job-queue",
@@ -54,6 +60,17 @@ def main():
         type=str,
         metavar="JOB_ID",
         help="Attach to an existing job (skips upload and submission)"
+    )
+    parser.add_argument(
+        "--orchestrate",
+        action="store_true",
+        help="Use orchestrator mode (distributed execution via Snakemake AWS Batch executor)"
+    )
+    parser.add_argument(
+        "--max-jobs",
+        type=int,
+        default=1000,
+        help="Maximum parallel jobs for orchestrator mode (default: 1000)"
     )
 
     args = parser.parse_args()
@@ -96,10 +113,21 @@ def main():
             return 1
     else:
         # Normal mode - validate required arguments
-        if not args.job_definition:
-            print("Error: --job-definition is required", file=sys.stderr)
-            print("\nSet AWS_BATCH_JOB_DEFINITION environment variable or pass --job-definition", file=sys.stderr)
-            return 1
+        # Determine which job definition to use
+        if args.orchestrate:
+            job_definition = args.orchestrator_job_definition
+            if not job_definition:
+                print("Error: --orchestrator-job-definition is required for orchestrate mode", file=sys.stderr)
+                print("\nSet AWS_BATCH_ORCHESTRATOR_JOB_DEFINITION environment variable or pass --orchestrator-job-definition", file=sys.stderr)
+                return 1
+            mode_name = "orchestrator"
+        else:
+            job_definition = args.job_definition
+            if not job_definition:
+                print("Error: --job-definition is required", file=sys.stderr)
+                print("\nSet AWS_BATCH_JOB_DEFINITION environment variable or pass --job-definition", file=sys.stderr)
+                return 1
+            mode_name = "monolithic"
 
         if not args.job_queue:
             print("Error: --job-queue is required", file=sys.stderr)
@@ -115,6 +143,9 @@ def main():
         # Generate unique run ID
         run_id = f"run-{uuid.uuid4().hex[:8]}"
         print(f"Starting job: {run_id}")
+        print(f"Mode: {mode_name}")
+        if args.orchestrate:
+            print(f"Max parallel jobs: {args.max_jobs}")
         print(f"Workdir: {workdir}")
         print(f"Bucket: {args.bucket}")
         print(f"Region: {args.region}")
@@ -136,13 +167,19 @@ def main():
         print("SUBMITTING JOB")
         print("=" * 60)
 
+        # Build environment variables
+        environment = {"RUN_ID": run_id}
+        if args.orchestrate:
+            environment["MAX_JOBS"] = str(args.max_jobs)
+
         try:
+            job_name_prefix = "orchestrator" if args.orchestrate else "mwe"
             job_id = job_manager.submit_job(
-                job_name=f"mwe-{run_id}",
-                job_definition=args.job_definition,
+                job_name=f"{job_name_prefix}-{run_id}",
+                job_definition=job_definition,
                 job_queue=args.job_queue,
                 workdir_url=s3_url,
-                environment={"RUN_ID": run_id}
+                environment=environment
             )
             print(f"Job ID: {job_id}")
 
@@ -154,7 +191,7 @@ def main():
             print(f"Error submitting job: {e}", file=sys.stderr)
             return 1
 
-        job_name = f"mwe-{run_id}"
+        job_name = f"{job_name_prefix}-{run_id}"
 
     # Start log streaming
     print()

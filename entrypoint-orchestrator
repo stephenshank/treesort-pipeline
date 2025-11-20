@@ -1,0 +1,105 @@
+#!/bin/bash
+set -euo pipefail
+
+echo "================================"
+echo "AWS Batch Orchestrator Starting"
+echo "================================"
+echo "Working directory: $(pwd)"
+echo "Run ID: ${RUN_ID:-unknown}"
+echo "Max parallel jobs: ${MAX_JOBS:-1000}"
+echo ""
+
+# Get the workdir URL from environment variable set by job submission
+WORKDIR_URL="${TREESORT_AWS_BATCH_WORKDIR_URL:-}"
+
+if [ -z "$WORKDIR_URL" ]; then
+    echo "Error: TREESORT_AWS_BATCH_WORKDIR_URL not set"
+    exit 1
+fi
+
+# Extract bucket and key from S3 URL
+BUCKET=$(echo "$WORKDIR_URL" | sed 's|s3://||' | cut -d/ -f1)
+KEY=$(echo "$WORKDIR_URL" | sed 's|s3://||' | cut -d/ -f2-)
+
+echo "Downloading workdir from S3..."
+echo "  Bucket: $BUCKET"
+echo "  Key: $KEY"
+aws s3 cp "$WORKDIR_URL" workdir.zip
+
+echo ""
+echo "Extracting workdir..."
+unzip -o -q workdir.zip
+
+echo ""
+echo "Workdir contents:"
+ls -la
+
+echo ""
+echo "================================"
+echo "ORCHESTRATING PIPELINE"
+echo "================================"
+echo ""
+echo "Snakemake will now coordinate execution by submitting"
+echo "individual AWS Batch jobs for each rule execution."
+echo ""
+
+# Run Snakemake with custom AWS Batch executor
+# The executor is defined in aws_batch/snakemake_executor.py
+# It will:
+# 1. Submit worker jobs for each rule execution
+# 2. Monitor their progress via AWS Batch API
+# 3. Handle retries for failed jobs
+# 4. Report completion back to Snakemake
+
+snakemake \
+    --executor aws-batch \
+    --jobs "${MAX_JOBS:-1000}" \
+    --keep-going \
+    --rerun-incomplete \
+    --printshellcmds \
+    --reason \
+    all
+
+EXIT_CODE=$?
+
+echo ""
+echo "================================"
+echo "COLLECTING RESULTS"
+echo "================================"
+
+# Package final results
+# Only package the results/ directory and summary files
+echo "Creating results archive..."
+if [ -d "results" ]; then
+    zip -q -r results.zip results/
+
+    # Also include any top-level outputs
+    for file in *.json *.csv *.log; do
+        if [ -f "$file" ]; then
+            zip -q -u results.zip "$file"
+        fi
+    done
+
+    echo "Results archive created successfully"
+    unzip -l results.zip | head -20
+else
+    echo "Warning: results directory not found"
+    echo "Creating empty archive..."
+    touch .empty
+    zip -q results.zip .empty
+fi
+
+# Upload results back to S3
+RESULTS_KEY="${KEY%.zip}-results.zip"
+RESULTS_URL="s3://${BUCKET}/${RESULTS_KEY}"
+echo ""
+echo "Uploading results to $RESULTS_URL"
+aws s3 cp results.zip "$RESULTS_URL"
+
+echo ""
+echo "================================"
+echo "Orchestrator Complete!"
+echo "Exit code: $EXIT_CODE"
+echo "================================"
+
+exit $EXIT_CODE

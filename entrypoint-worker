@@ -1,0 +1,104 @@
+#!/bin/bash
+set -euo pipefail
+
+echo "================================"
+echo "AWS Batch Worker Job Starting"
+echo "================================"
+echo "Working directory: $(pwd)"
+echo "Run ID: ${RUN_ID:-unknown}"
+echo "Rule: ${RULE_NAME:-unknown}"
+echo "Target: ${TARGET_OUTPUT:-unknown}"
+echo "Attempt: ${ATTEMPT:-1}"
+echo ""
+
+# Validate required environment variables
+RULE_NAME="${RULE_NAME:-}"
+TARGET_OUTPUT="${TARGET_OUTPUT:-}"
+INPUT_ZIP_URL="${INPUT_ZIP_URL:-}"
+
+if [ -z "$RULE_NAME" ]; then
+    echo "Error: RULE_NAME not set"
+    exit 1
+fi
+
+if [ -z "$TARGET_OUTPUT" ]; then
+    echo "Error: TARGET_OUTPUT not set"
+    exit 1
+fi
+
+if [ -z "$INPUT_ZIP_URL" ]; then
+    echo "Error: INPUT_ZIP_URL not set"
+    exit 1
+fi
+
+# Extract bucket and key from S3 URL
+BUCKET=$(echo "$INPUT_ZIP_URL" | sed 's|s3://||' | cut -d/ -f1)
+KEY=$(echo "$INPUT_ZIP_URL" | sed 's|s3://||' | cut -d/ -f2-)
+
+echo "Downloading inputs from S3..."
+echo "  Bucket: $BUCKET"
+echo "  Key: $KEY"
+aws s3 cp "$INPUT_ZIP_URL" input.zip
+
+echo ""
+echo "Extracting inputs..."
+unzip -o -q input.zip
+
+echo ""
+echo "Workdir contents:"
+ls -la
+
+echo ""
+echo "================================"
+echo "EXECUTING RULE: $RULE_NAME"
+echo "================================"
+
+# Run only the specific rule, forcing execution
+# --allowed-rules ensures we only run this specific rule
+# --force ensures it runs even if outputs exist
+# Single thread per job (orchestrator handles parallelization)
+snakemake \
+    --allowed-rules "$RULE_NAME" \
+    --force \
+    --cores 1 \
+    "$TARGET_OUTPUT"
+
+echo ""
+echo "================================"
+echo "PACKAGING OUTPUTS"
+echo "================================"
+
+# Package only the outputs and any new files created
+# Exclude input files to keep zip small
+echo "Creating output archive..."
+if [ -f "$TARGET_OUTPUT" ]; then
+    # Get directory of output file
+    OUTPUT_DIR=$(dirname "$TARGET_OUTPUT")
+
+    # Create archive with output directory
+    zip -q -r output.zip "$OUTPUT_DIR"
+
+    # Also include any logs or benchmarks created
+    if [ -d "results/benchmarks" ]; then
+        zip -q -u output.zip results/benchmarks/**/*.tsv 2>/dev/null || true
+    fi
+
+    echo "Archive contents:"
+    unzip -l output.zip | tail -20
+else
+    echo "Warning: Expected output file not found: $TARGET_OUTPUT"
+    echo "Creating archive of results directory anyway..."
+    zip -q -r output.zip results/ 2>/dev/null || true
+fi
+
+# Upload results back to S3
+OUTPUT_KEY="${KEY%.zip}-output.zip"
+OUTPUT_URL="s3://${BUCKET}/${OUTPUT_KEY}"
+echo ""
+echo "Uploading to $OUTPUT_URL"
+aws s3 cp output.zip "$OUTPUT_URL"
+
+echo ""
+echo "================================"
+echo "Worker Job Complete!"
+echo "================================"
